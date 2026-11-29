@@ -8,15 +8,35 @@ for example with the MHS35 DRM setup from
 
 ## What it shows
 
-Four tiles, refreshed every second:
+You pick the widgets. Up to **10 tiles in a grid no bigger than
+5 across x 2 down**, between the header and the REBOOT / SHUTDOWN
+buttons (which always stay). Pick and order them in Pi Panel
+Config's Widgets tab; the grid rebuilds itself within seconds.
+Out of the box it shows the original four: CPU Load, Chip Temp,
+GPU, RAM Used.
 
-- **CPU LOAD** — % busy from `/proc/stat`, with the current CPU clock
-- **CHIP TEMP** — SoC temperature (`/sys/class/thermal`, fallback `vcgencmd`)
-- **GPU** — the best figure the Pi actually offers, detected at startup:
-  a real load % from the v3d devfreq node if the kernel exposes one,
-  otherwise the V3D clock from `vcgencmd` (bar = share of the fastest
-  clock seen this session). The tile label says which one it is.
-- **RAM USED** — % and GB from `/proc/meminfo`
+The full catalog — every tile reports honestly when its source
+doesn't exist on the machine (labelled `n/a`, never a made-up
+number):
+
+- **CPU Load** — % busy from `/proc/stat`, with the current clock
+- **Chip Temp** — SoC temperature (`/sys/class/thermal`, fallback `vcgencmd`)
+- **GPU** — a real load % from the v3d devfreq node if the kernel
+  exposes one, otherwise the V3D clock from `vcgencmd`; the tile
+  label says which one it is
+- **RAM Used** — % and GB from `/proc/meminfo`
+- **Power / Throttling** — `vcgencmd get_throttled` decoded live:
+  UNDERVOLT / THROTTLED right now in red, OK NOW with what happened
+  earlier in amber, clean since boot in green
+- **Supply Voltage** — the 5V rail from the Pi 5 PMIC
+  (`EXT5V_V`), red below the 4.63V undervoltage threshold; falls
+  back to core voltage on older boards, labelled as such
+- **Fan Speed** — RPM from the hwmon tach, where one exists
+- **Disk Used** — root filesystem % and GB free
+- **Swap Used** — % and MB
+- **Network** — download/upload rates and the primary IP address
+- **WiFi Signal** — link quality % where WiFi exists
+- **Uptime** — time since boot, with 1/5/15-minute load averages
 
 The header carries the title "Pi 5 Panel By: Trinity Nexus", the date
 and time (US format, 12-hour clock), and the ✕ in the corner closes
@@ -43,6 +63,9 @@ machine, so every user sets their own screens their own way.
 - **Panel** — dashboard preferences: temperature °C/°F, 12/24-hour
   clock, stats refresh interval, start-on-boot. The dashboard picks
   changes up within seconds.
+- **Widgets** — which monitoring tiles the dashboard shows (up to
+  10, 5x2 at most), in your order, with an optional fixed column
+  count instead of the automatic fit.
 - **System** — live SoC temperature and the Pi's power/thermal
   history since boot (`vcgencmd get_throttled`) decoded into plain
   words: the "was that heat, or was that the power supply?" check.

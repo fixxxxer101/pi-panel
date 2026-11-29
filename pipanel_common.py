@@ -27,7 +27,31 @@ import re
 import shutil
 import subprocess
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
+
+# The widget catalog: every tile the dashboard knows how to draw.
+# The config GUI offers exactly these; the dashboard implements a
+# probe for exactly these ids (a test keeps the two in sync).
+# Order here is the catalog order in the picker, not the grid order
+# (the user's chosen order lives in panel.widgets).
+WIDGET_CATALOG = [
+    ("cpu_load", "CPU Load", "Busy % and current clock"),
+    ("chip_temp", "Chip Temp", "SoC temperature"),
+    ("gpu", "GPU", "Real load % if the kernel offers it, else V3D clock"),
+    ("ram", "RAM Used", "Memory in use, GB of total"),
+    ("power", "Power / Throttling",
+     "Undervoltage and throttling, now and since boot"),
+    ("voltage", "Supply Voltage", "5V rail from the PMIC (Pi 5)"),
+    ("fan", "Fan Speed", "Cooling fan RPM where a tach exists"),
+    ("disk", "Disk Used", "Root filesystem, % and GB free"),
+    ("swap", "Swap Used", "Swap in use, MB of total"),
+    ("network", "Network", "Download/upload rates and IP address"),
+    ("wifi", "WiFi Signal", "Link quality % where WiFi exists"),
+    ("uptime", "Uptime", "Time since boot, with load averages"),
+]
+WIDGET_IDS = [w[0] for w in WIDGET_CATALOG]
+MAX_WIDGETS = 10          # a 5x2 grid at most
+DEFAULT_WIDGETS = ["cpu_load", "chip_temp", "gpu", "ram"]
 
 CONFIG_DIR = os.path.expanduser("~/.config/pi-panel")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
@@ -77,6 +101,8 @@ _DEFAULT_PANEL = {
                              # users can switch to F in the GUI
     "clock_24h": False,
     "refresh_seconds": 1,
+    "widgets": list(DEFAULT_WIDGETS),
+    "grid_columns": 0,       # 0 = auto (fits the widget count)
 }
 
 
@@ -96,6 +122,17 @@ def load_config():
                 cfg["panel"].update(saved["panel"])
     except (OSError, ValueError):
         pass
+    # sanitize the widget selection: known ids only, no duplicates,
+    # never more than the 5x2 grid holds
+    w = cfg["panel"].get("widgets")
+    if isinstance(w, list):
+        seen, clean = set(), []
+        for wid in w:
+            if wid in WIDGET_IDS and wid not in seen:
+                seen.add(wid)
+                clean.append(wid)
+        cfg["panel"]["widgets"] = clean[:MAX_WIDGETS] or \
+            list(DEFAULT_WIDGETS)
     return cfg
 
 

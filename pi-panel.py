@@ -50,7 +50,9 @@ except ImportError:
 
 
 def load_prefs():
-    prefs = {"temp_unit": "C", "clock_24h": False, "refresh_seconds": 1}
+    prefs = {"temp_unit": "C", "clock_24h": False, "refresh_seconds": 1,
+             "widgets": ["cpu_load", "chip_temp", "gpu", "ram"],
+             "grid_columns": 0}
     if _pc is not None:
         try:
             prefs.update(_pc.load_config().get("panel", {}))
@@ -175,6 +177,140 @@ class GpuSource:
         return "n/a", None
 
 
+def read_swap():
+    total = free = None
+    with open("/proc/meminfo") as f:
+        for line in f:
+            if line.startswith("SwapTotal:"):
+                total = int(line.split()[1])
+            elif line.startswith("SwapFree:"):
+                free = int(line.split()[1])
+    if not total:
+        return None
+    used = total - (free or 0)
+    return used / total, used / 1024.0, total / 1024.0   # frac, MB, MB
+
+
+def read_net_totals():
+    """(rx_bytes, tx_bytes) summed over non-loopback interfaces."""
+    rx = tx = 0
+    with open("/proc/net/dev") as f:
+        for line in f:
+            if ":" not in line:
+                continue
+            name, rest = line.split(":", 1)
+            if name.strip() == "lo":
+                continue
+            fields = rest.split()
+            rx += int(fields[0])
+            tx += int(fields[8])
+    return rx, tx
+
+
+def primary_ip():
+    import socket
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))          # no traffic is sent
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return ""
+
+
+def human_rate(bps):
+    for unit in ("B", "KB", "MB", "GB"):
+        if bps < 1024 or unit == "GB":
+            return "%.0f %s/s" % (bps, unit) if unit == "B" \
+                else "%.1f %s/s" % (bps, unit)
+        bps /= 1024.0
+    return ""
+
+
+def read_wifi():
+    """(iface, quality_frac) from /proc/net/wireless, or None."""
+    try:
+        with open("/proc/net/wireless") as f:
+            for line in f:
+                if ":" not in line:
+                    continue
+                name, rest = line.split(":", 1)
+                fields = rest.split()
+                link = float(fields[2].rstrip("."))
+                return name.strip(), min(1.0, link / 70.0)
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def read_fan_rpm():
+    for p in sorted(glob.glob("/sys/class/hwmon/*/fan1_input")):
+        try:
+            with open(p) as f:
+                return int(f.read().strip())
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+class SupplyVolts:
+    """5V rail from the Pi 5 PMIC (EXT5V_V); falls back to the core
+    voltage on older boards, labelled honestly either way."""
+
+    def __init__(self):
+        self.kind = None                    # 'supply' | 'core' | None
+        if shutil.which("vcgencmd"):
+            v = self._read()
+            if v is not None:
+                self.kind = v[0]
+
+    def _read(self):
+        try:
+            out = subprocess.run(["vcgencmd", "pmic_read_adc"],
+                                 capture_output=True, text=True,
+                                 timeout=2)
+            m = re.search(r"EXT5V_V[^\n]*volt=([\d.]+)V", out.stdout)
+            if m:
+                return "supply", float(m.group(1))
+            out = subprocess.run(["vcgencmd", "measure_volts"],
+                                 capture_output=True, text=True,
+                                 timeout=2)
+            m = re.search(r"volt=([\d.]+)V", out.stdout)
+            if m:
+                return "core", float(m.group(1))
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return None
+
+    @property
+    def label(self):
+        return {"supply": "SUPPLY VOLTS", "core": "CORE VOLTS"}.get(
+            self.kind, "VOLTAGE")
+
+    def read(self):
+        if self.kind is None:
+            return None
+        v = self._read()
+        return v[1] if v else None
+
+
+def uptime_text():
+    try:
+        with open("/proc/uptime") as f:
+            secs = int(float(f.read().split()[0]))
+    except (OSError, ValueError):
+        return None
+    d, rem = divmod(secs, 86400)
+    h, m = divmod(rem, 3600)
+    m //= 60
+    if d:
+        return "%dd %dh" % (d, h)
+    if h:
+        return "%dh %02dm" % (h, m)
+    return "%dm" % m
+
+
 def panel_geometry():
     """Live (x, y, w, h) of the SPI panel from wlr-randr, or None.
 
@@ -232,6 +368,22 @@ def selftest():
     gpu = GpuSource()
     print("gpu kind:", gpu.kind, "| label:", gpu.label, "| read:", gpu.read())
     print("panel_geometry:", panel_geometry())
+    # every widget probe must run headless and return a 4-tuple
+    probe_app = App.__new__(App)
+    probe_app.cpu_prev = None
+    probe_app.prefs = load_prefs()
+    probe_app.gpu = gpu
+    probe_app.supply = SupplyVolts()
+    probe_app.net_prev = None
+    for wid in sorted(WIDGET_PROBES):
+        r = WIDGET_PROBES[wid](probe_app)
+        assert isinstance(r, tuple) and len(r) == 4, (wid, r)
+        print("probe %-10s -> %s | %s" % (wid, r[0], r[1]))
+    if _pc is not None:
+        missing = set(_pc.WIDGET_IDS) - set(WIDGET_PROBES)
+        extra = set(WIDGET_PROBES) - set(_pc.WIDGET_IDS)
+        assert not missing and not extra, (missing, extra)
+        print("widget catalog in sync with pipanel_common")
     return 0
 
 # ---------------------------------------------------------------- app
@@ -256,17 +408,22 @@ def bar_color(kind, frac):
 
 
 class Tile:
-    def __init__(self, parent, label, row, col):
+    def __init__(self, parent, label, row, col, value_size=26,
+                 label_size=10):
         import tkinter as tk
-        self.frame = frame = tk.Frame(parent, bg=TILE, padx=12, pady=6)
-        frame.grid(row=row, column=col, sticky="nsew", padx=4, pady=4)
-        tk.Label(frame, text=label, bg=TILE, fg=MUTED,
-                 font=(FONT, 10, "bold"), anchor="w").pack(fill="x")
+        self.frame = frame = tk.Frame(parent, bg=TILE, padx=8, pady=5)
+        frame.grid(row=row, column=col, sticky="nsew", padx=3, pady=3)
+        self.label = tk.Label(frame, text=label, bg=TILE, fg=MUTED,
+                              font=(FONT, label_size, "bold"),
+                              anchor="w")
+        self.label.pack(fill="x")
         self.value = tk.Label(frame, text="--", bg=TILE, fg=TEXT,
-                              font=(FONT, 26, "bold"), anchor="w")
+                              font=(FONT, value_size, "bold"),
+                              anchor="w")
         self.value.pack(fill="x")
         self.sub = tk.Label(frame, text="", bg=TILE, fg=MUTED,
-                            font=(FONT, 9), anchor="w")
+                            font=(FONT, max(7, label_size - 1)),
+                            anchor="w")
         self.sub.pack(fill="x")
         self.track = tk.Frame(frame, bg="#0b0e11", height=7)
         self.track.pack(fill="x", side="bottom", pady=(6, 0))
@@ -307,6 +464,10 @@ class App:
         self.cpu_prev = None
         self.prefs = load_prefs()
         self.gpu = GpuSource()
+        self.supply = SupplyVolts()
+        self.net_prev = None               # (rx, tx, monotonic)
+        self.tiles = {}                    # widget id -> Tile
+        self._grid_sig = None
         self.geo = None
         self.confirm_action = None
         self._confirm_after = None
@@ -369,17 +530,13 @@ class App:
                      height=1).pack(side="left", fill="x", expand=True,
                                     padx=(5, 0))
 
-        # stat tiles 2x2 fill whatever height is left
-        grid = tk.Frame(main, bg=BG)
-        grid.pack(fill="both", expand=True, padx=6, pady=4)
-        grid.columnconfigure(0, weight=1)
-        grid.columnconfigure(1, weight=1)
-        grid.rowconfigure(0, weight=1)
-        grid.rowconfigure(1, weight=1)
-        self.t_cpu = Tile(grid, "CPU LOAD", 0, 0)
-        self.t_temp = Tile(grid, "CHIP TEMP", 0, 1)
-        self.t_gpu = Tile(grid, self.gpu.label, 1, 0)
-        self.t_ram = Tile(grid, "RAM USED", 1, 1)
+        # widget grid fills whatever height is left between the
+        # header and the power buttons (both always present). The
+        # user picks the widgets and their order in Pi Panel Config:
+        # up to 10, laid out at most 5 wide x 2 tall.
+        self.grid_frame = tk.Frame(main, bg=BG)
+        self.grid_frame.pack(fill="both", expand=True, padx=6, pady=4)
+        self.build_grid()
 
         # confirm screen (covers everything)
         conf = tk.Frame(root, bg=BG)
@@ -426,6 +583,10 @@ class App:
         try:
             self.reposition()
             self.prefs = load_prefs()   # CONFIG edits land within 5 s
+            sig = (tuple(self.prefs.get("widgets", [])),
+                   self.prefs.get("grid_columns", 0))
+            if sig != self._grid_sig:
+                self.build_grid()
         except Exception as e:                       # never die on layout
             log("reposition error: %r" % e)
         self.root.after(REPOS_MS, self.reposition_loop)
@@ -453,39 +614,188 @@ class App:
             ms = REFRESH_MS
         self.root.after(ms, self.tick)
 
+    # widget grid ------------------------------------------------------
+    def build_grid(self):
+        """(Re)build the tile grid from the saved widget selection.
+
+        At most 5 columns x 2 rows. Font sizes shrink as the grid
+        widens so a full 5x2 still fits the 480x320 panel.
+        """
+        import math
+        widgets = [w for w in self.prefs.get("widgets", [])
+                   if w in WIDGET_PROBES]
+        if not widgets:
+            widgets = ["cpu_load", "chip_temp", "gpu", "ram"]
+        n = len(widgets)
+        want = self.prefs.get("grid_columns", 0) or 0
+        if want:
+            cols = min(int(want), n, 5)
+        else:
+            rows = 1 if n <= 3 else 2
+            cols = math.ceil(n / rows)
+        rows = math.ceil(n / cols)
+        for child in self.grid_frame.winfo_children():
+            child.destroy()
+        for c in range(5):
+            self.grid_frame.columnconfigure(c, weight=1 if c < cols
+                                            else 0)
+        for r in range(2):
+            self.grid_frame.rowconfigure(r, weight=1 if r < rows
+                                         else 0)
+        vsize = {1: 30, 2: 26, 3: 20, 4: 16, 5: 13}[cols]
+        lsize = {1: 11, 2: 10, 3: 9, 4: 8, 5: 8}[cols]
+        self.tiles = {}
+        for i, wid in enumerate(widgets):
+            label = WIDGET_LABELS.get(wid, wid.upper())
+            if wid == "gpu":
+                label = self.gpu.label
+            elif wid == "voltage":
+                label = self.supply.label
+            tile = Tile(self.grid_frame, label, i // cols, i % cols,
+                        value_size=vsize, label_size=lsize)
+            self.tiles[wid] = tile
+        self._grid_sig = (tuple(self.prefs.get("widgets", [])),
+                          self.prefs.get("grid_columns", 0))
+
+    # widget probes: each returns (value, sub, frac, color) ----------
+    def probe_cpu_load(self):
+        pct, self.cpu_prev = cpu_percent(self.cpu_prev)
+        if pct is None:
+            return "--", "", None, ACCENT
+        ghz = read_cpu_clock_ghz()
+        return ("%d%%" % round(pct), "%.1f GHz" % ghz if ghz else "",
+                pct / 100.0, bar_color("pct", pct / 100.0))
+
+    def probe_chip_temp(self):
+        temp = read_temp_c()
+        if temp is None:
+            return "--", "SoC", None, ACCENT
+        if self.prefs.get("temp_unit") == "F":
+            return ("%.0f°F" % (temp * 9 / 5 + 32), "SoC",
+                    temp / 100.0, bar_color("temp", temp))
+        return ("%.0f°C" % temp, "SoC", temp / 100.0,
+                bar_color("temp", temp))
+
+    def probe_gpu(self):
+        text, frac = self.gpu.read()
+        return text, "", frac, bar_color("pct", frac)
+
+    def probe_ram(self):
+        ram = read_ram()
+        if ram is None:
+            return "--", "", None, ACCENT
+        pct_r, used_gb, total_gb = ram
+        return ("%d%%" % round(pct_r),
+                "%.1f / %.1f GB" % (used_gb, total_gb),
+                pct_r / 100.0, bar_color("pct", pct_r / 100.0))
+
+    def probe_power(self):
+        if _pc is None:
+            return "n/a", "no vcgencmd data", None, ACCENT
+        val, _lines = _pc.throttled_status()
+        if val is None:
+            return "n/a", "", None, ACCENT
+        if val & 0x1:
+            return "UNDERVOLT", "happening right now", 1.0, RED
+        if val & 0x4:
+            return "THROTTLED", "happening right now", 1.0, RED
+        if val & 0x8:
+            return "TEMP LIMIT", "happening right now", 1.0, AMBER
+        if val == 0:
+            return "OK", "clean since boot", 0.0, GREEN
+        seen = []
+        if val & 0x10000:
+            seen.append("undervolt")
+        if val & 0x40000:
+            seen.append("throttled")
+        if val & 0x80000:
+            seen.append("temp limit")
+        if val & 0x20000 and not seen:
+            seen.append("freq capped")
+        return "OK NOW", "earlier: " + ", ".join(seen), 0.5, AMBER
+
+    def probe_voltage(self):
+        v = self.supply.read()
+        if v is None:
+            return "n/a", "", None, ACCENT
+        if self.supply.kind == "supply":
+            color = RED if v < 4.63 else (AMBER if v < 4.85 else GREEN)
+            return "%.2f V" % v, "5V rail", min(1.0, v / 5.25), color
+        return "%.2f V" % v, "core", None, ACCENT
+
+    def probe_fan(self):
+        rpm = read_fan_rpm()
+        if rpm is None:
+            return "n/a", "no tach found", None, ACCENT
+        return "%d" % rpm, "RPM", min(1.0, rpm / 10000.0), ACCENT
+
+    def probe_disk(self):
+        try:
+            u = shutil.disk_usage("/")
+        except OSError:
+            return "--", "", None, ACCENT
+        pct = u.used / u.total * 100.0
+        return ("%d%%" % round(pct),
+                "%.0f GB free" % (u.free / 1e9),
+                pct / 100.0, bar_color("pct", pct / 100.0))
+
+    def probe_swap(self):
+        sw = read_swap()
+        if sw is None:
+            return "OFF", "no swap", 0.0, MUTED
+        frac, used_mb, total_mb = sw
+        return ("%d%%" % round(frac * 100),
+                "%.0f / %.0f MB" % (used_mb, total_mb),
+                frac, bar_color("pct", frac))
+
+    def probe_network(self):
+        try:
+            rx, tx = read_net_totals()
+        except (OSError, ValueError, IndexError):
+            return "--", "", None, ACCENT
+        now = time.monotonic()
+        if self.net_prev is None:
+            self.net_prev = (rx, tx, now)
+            return "…", primary_ip(), None, ACCENT
+        prx, ptx, pnow = self.net_prev
+        dt = max(0.1, now - pnow)
+        self.net_prev = (rx, tx, now)
+        return ("↓ " + human_rate((rx - prx) / dt),
+                "↑ " + human_rate((tx - ptx) / dt) + "  " + primary_ip(),
+                None, ACCENT)
+
+    def probe_wifi(self):
+        w = read_wifi()
+        if w is None:
+            return "n/a", "no wifi", None, ACCENT
+        iface, frac = w
+        return "%d%%" % round(frac * 100), iface, frac, \
+            bar_color("pct", 1.0 - frac)
+
+    def probe_uptime(self):
+        up = uptime_text()
+        if up is None:
+            return "--", "", None, ACCENT
+        try:
+            l1, l5, l15 = os.getloadavg()
+            sub = "load %.2f %.2f %.2f" % (l1, l5, l15)
+        except OSError:
+            sub = ""
+        return up, sub, None, ACCENT
+
     def update_stats(self):
         if self.prefs.get("clock_24h"):
             fmt = "%m/%d/%Y  %H:%M"
         else:
             fmt = "%m/%d/%Y  %-I:%M %p"
         self.clock.config(text=time.strftime(fmt))
-        pct, self.cpu_prev = cpu_percent(self.cpu_prev)
-        ghz = read_cpu_clock_ghz()
-        if pct is None:
-            self.t_cpu.set("--", "", None, ACCENT)
-        else:
-            sub = "%.1f GHz" % ghz if ghz else ""
-            self.t_cpu.set("%d%%" % round(pct), sub, pct / 100.0,
-                           bar_color("pct", pct / 100.0))
-        temp = read_temp_c()
-        if temp is None:
-            self.t_temp.set("--", "SoC", None, ACCENT)
-        elif self.prefs.get("temp_unit") == "C":
-            self.t_temp.set("%.0f°C" % temp, "SoC", temp / 100.0,
-                            bar_color("temp", temp))
-        else:
-            self.t_temp.set("%.0f°F" % (temp * 9 / 5 + 32), "SoC",
-                            temp / 100.0, bar_color("temp", temp))
-        text, frac = self.gpu.read()
-        self.t_gpu.set(text, "", frac, bar_color("pct", frac))
-        ram = read_ram()
-        if ram is None:
-            self.t_ram.set("--", "", None, ACCENT)
-        else:
-            pct_r, used_gb, total_gb = ram
-            self.t_ram.set("%d%%" % round(pct_r),
-                           "%.1f / %.1f GB" % (used_gb, total_gb),
-                           pct_r / 100.0, bar_color("pct", pct_r / 100.0))
+        for wid, tile in self.tiles.items():
+            try:
+                value, sub, frac, color = WIDGET_PROBES[wid](self)
+            except Exception as e:               # one bad probe must
+                log("probe %s error: %r" % (wid, e))   # not kill the
+                value, sub, frac, color = "--", "", None, ACCENT  # rest
+            tile.set(value, sub, frac, color)
 
     # power ----------------------------------------------------------
     def ask(self, action):
@@ -526,6 +836,24 @@ class App:
             self.confirm_msg.config(
                 text="That didn't work — logged to pi-panel.log")
         self.root.after(3000, self.hide_confirm)
+
+
+WIDGET_LABELS = {
+    "cpu_load": "CPU LOAD", "chip_temp": "CHIP TEMP", "gpu": "GPU",
+    "ram": "RAM USED", "power": "POWER / THROTTLE",
+    "voltage": "SUPPLY VOLTS", "fan": "FAN SPEED",
+    "disk": "DISK USED", "swap": "SWAP USED", "network": "NETWORK",
+    "wifi": "WIFI SIGNAL", "uptime": "UPTIME",
+}
+
+WIDGET_PROBES = {
+    "cpu_load": App.probe_cpu_load, "chip_temp": App.probe_chip_temp,
+    "gpu": App.probe_gpu, "ram": App.probe_ram,
+    "power": App.probe_power, "voltage": App.probe_voltage,
+    "fan": App.probe_fan, "disk": App.probe_disk,
+    "swap": App.probe_swap, "network": App.probe_network,
+    "wifi": App.probe_wifi, "uptime": App.probe_uptime,
+}
 
 
 def main():

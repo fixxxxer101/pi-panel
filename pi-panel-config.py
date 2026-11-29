@@ -205,15 +205,18 @@ class App:
         nb.pack(fill="both", expand=True, padx=6, pady=6)
         self.tab_displays = tk.Frame(nb, bg=BG)
         self.tab_panel = tk.Frame(nb, bg=BG)
+        self.tab_widgets = tk.Frame(nb, bg=BG)
         self.tab_system = tk.Frame(nb, bg=BG)
         self.tab_update = tk.Frame(nb, bg=BG)
         nb.add(self.tab_displays, text="Displays")
         nb.add(self.tab_panel, text="Panel")
+        nb.add(self.tab_widgets, text="Widgets")
         nb.add(self.tab_system, text="System")
         nb.add(self.tab_update, text="Update")
 
         self._build_displays_tab()
         self._build_panel_tab()
+        self._build_widgets_tab()
         self._build_system_tab()
         self._build_update_tab()
 
@@ -413,15 +416,144 @@ class App:
             self.status("Autostart change failed: %s" % e, RED)
 
     def save_panel_prefs(self):
-        self.cfg["panel"] = {
+        self.cfg.setdefault("panel", {}).update({
             "temp_unit": self.p_temp_unit.get(),
             "clock_24h": bool(self.p_clock24.get()),
-            "refresh_seconds": int(self.p_refresh.get())}
+            "refresh_seconds": int(self.p_refresh.get())})
         pc.save_config(self.cfg)
         self._set_autostart(bool(self.p_autostart.get()))
         pc.log("panel prefs saved: %s autostart=%s"
                % (self.cfg["panel"], self.p_autostart.get()))
         self.status("Panel settings saved.", GREEN)
+
+    # ---------------------------------------------------------- Widgets
+    def _build_widgets_tab(self):
+        tk = self.tk
+        p = self.cfg.setdefault("panel", {})
+        self.w_selected = list(p.get("widgets", pc.DEFAULT_WIDGETS))
+        self.w_cols = tk.IntVar(value=int(p.get("grid_columns", 0)))
+        f = tk.Frame(self.tab_widgets, bg=BG, padx=12, pady=10)
+        f.pack(fill="both", expand=True)
+        tk.Label(f, text="Pick what the dashboard shows — up to %d "
+                         "widgets in a grid no bigger than 5 across x "
+                         "2 down. The header and the REBOOT / SHUTDOWN "
+                         "buttons always stay. Order here is the order "
+                         "on the panel, left to right, top row first."
+                 % pc.MAX_WIDGETS, bg=BG, fg=MUTED, font=(FONT, 9),
+                 wraplength=560, justify="left").pack(anchor="w")
+
+        lists = tk.Frame(f, bg=BG)
+        lists.pack(fill="x", pady=8)
+        left = tk.Frame(lists, bg=BG)
+        left.pack(side="left", fill="both", expand=True)
+        tk.Label(left, text="On the panel (in order)", bg=BG, fg=TEXT,
+                 font=(FONT, 10, "bold")).pack(anchor="w")
+        self.w_sel_list = tk.Listbox(left, height=8, bg=TILE, fg=TEXT,
+                                     selectbackground=ACCENT,
+                                     font=(FONT, 10))
+        self.w_sel_list.pack(fill="both", expand=True)
+        mid = tk.Frame(lists, bg=BG, padx=6)
+        mid.pack(side="left")
+        for txt, cmd in (("↑ Up", lambda: self._w_move(-1)),
+                         ("↓ Down", lambda: self._w_move(1)),
+                         ("← Add", self._w_add),
+                         ("Remove →", self._w_remove)):
+            press_button(mid, cmd, text=txt, bg=BTN, fg=TEXT, bd=0,
+                         activebackground="#3a4a5c",
+                         activeforeground=TEXT, font=(FONT, 10, "bold"),
+                         width=9).pack(pady=2)
+        right = tk.Frame(lists, bg=BG)
+        right.pack(side="left", fill="both", expand=True)
+        tk.Label(right, text="Available", bg=BG, fg=TEXT,
+                 font=(FONT, 10, "bold")).pack(anchor="w")
+        self.w_avail_list = tk.Listbox(right, height=8, bg=TILE,
+                                       fg=TEXT, selectbackground=ACCENT,
+                                       font=(FONT, 10))
+        self.w_avail_list.pack(fill="both", expand=True)
+
+        cols = tk.Frame(f, bg=BG)
+        cols.pack(fill="x", pady=2)
+        tk.Label(cols, text="Columns:", bg=BG, fg=MUTED,
+                 font=(FONT, 10, "bold")).pack(side="left")
+        for val, txt in ((0, "Auto"), (1, "1"), (2, "2"), (3, "3"),
+                         (4, "4"), (5, "5")):
+            tk.Radiobutton(cols, text=txt, variable=self.w_cols,
+                           value=val, bg=BG, fg=TEXT, selectcolor=BTN,
+                           activebackground=BG, activeforeground=TEXT,
+                           font=(FONT, 10),
+                           command=self._w_refresh).pack(side="left")
+        self.w_info = tk.Label(f, text="", bg=BG, fg=MUTED,
+                               font=(FONT, 9))
+        self.w_info.pack(anchor="w", pady=2)
+        press_button(f, self.save_widgets, text="SAVE WIDGETS",
+                     bg=ACCENT, fg="#08131f", bd=0,
+                     activebackground="#79bcff", activeforeground="#08131f",
+                     font=(FONT, 12, "bold")).pack(pady=6)
+        self._w_refresh()
+
+    def _w_refresh(self):
+        names = dict((wid, name) for wid, name, _ in pc.WIDGET_CATALOG)
+        self.w_sel_list.delete(0, "end")
+        for wid in self.w_selected:
+            self.w_sel_list.insert("end", names.get(wid, wid))
+        self.w_avail_list.delete(0, "end")
+        self._w_avail_ids = [wid for wid, _, _ in pc.WIDGET_CATALOG
+                             if wid not in self.w_selected]
+        for wid in self._w_avail_ids:
+            self.w_avail_list.insert("end", names[wid])
+        import math
+        n = max(1, len(self.w_selected))
+        cols = self.w_cols.get() or (math.ceil(n / (1 if n <= 3 else 2)))
+        cols = min(cols, n, 5)
+        rows = math.ceil(n / cols)
+        self.w_info.config(text="Grid: %d across x %d down  ·  "
+                                "%d of %d widgets picked"
+                           % (cols, rows, len(self.w_selected),
+                              pc.MAX_WIDGETS))
+
+    def _w_add(self):
+        sel = self.w_avail_list.curselection()
+        if not sel:
+            return
+        if len(self.w_selected) >= pc.MAX_WIDGETS:
+            self.status("That's the full 5x2 grid — remove one first.",
+                        AMBER)
+            return
+        self.w_selected.append(self._w_avail_ids[sel[0]])
+        self._w_refresh()
+
+    def _w_remove(self):
+        sel = self.w_sel_list.curselection()
+        if not sel:
+            return
+        if len(self.w_selected) <= 1:
+            self.status("The panel needs at least one widget.", AMBER)
+            return
+        del self.w_selected[sel[0]]
+        self._w_refresh()
+
+    def _w_move(self, delta):
+        sel = self.w_sel_list.curselection()
+        if not sel:
+            return
+        i = sel[0]
+        j = i + delta
+        if not (0 <= j < len(self.w_selected)):
+            return
+        self.w_selected[i], self.w_selected[j] = \
+            self.w_selected[j], self.w_selected[i]
+        self._w_refresh()
+        self.w_sel_list.selection_set(j)
+
+    def save_widgets(self):
+        self.cfg.setdefault("panel", {})["widgets"] = \
+            list(self.w_selected)
+        self.cfg["panel"]["grid_columns"] = int(self.w_cols.get())
+        pc.save_config(self.cfg)
+        pc.log("widgets saved: %s cols=%s"
+               % (self.w_selected, self.w_cols.get()))
+        self.status("Widgets saved — the panel rebuilds its grid "
+                    "within a few seconds.", GREEN)
 
     # ---------------------------------------------------------- System
     def _build_system_tab(self):
