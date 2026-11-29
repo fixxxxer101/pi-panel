@@ -7,7 +7,10 @@ Designed for the 480x320 landscape panel (output SPI-1): it finds the
 panel's live position with wlr-randr and pins itself there, follows the
 panel if the layout changes (hotplug), and is started from the labwc
 autostart by install.sh. Runs under XWayland so it can place its own
-window in the global layout coordinates.
+window in the global layout coordinates. When the touchscreen is not
+connected at all, it instead appears on the HDMI screen (a centred
+window of the panel's proportions) if the fallback is enabled in
+Pi Panel Config — and moves back on its own when the panel returns.
 
 Stat sources (all standard Raspberry Pi OS, no extra packages):
   CPU load   /proc/stat deltas
@@ -52,7 +55,8 @@ except ImportError:
 def load_prefs():
     prefs = {"temp_unit": "C", "clock_24h": False, "refresh_seconds": 1,
              "widgets": ["cpu_load", "chip_temp", "gpu", "ram"],
-             "grid_columns": 0, "fan_mode": "auto"}
+             "grid_columns": 0, "fan_mode": "auto",
+             "fallback_hdmi": True}
     if _pc is not None:
         try:
             prefs.update(_pc.load_config().get("panel", {}))
@@ -578,7 +582,19 @@ class App:
 
     # placement ------------------------------------------------------
     def reposition(self, force=False):
-        geo = panel_geometry()
+        geo = None
+        if _pc is not None:
+            # the touchscreen when it's there; the HDMI screen
+            # (centred, panel proportions) when it isn't and the
+            # fallback is on — re-checked every few seconds, so
+            # unplugging the panel moves the dashboard on its own
+            target = _pc.display_target(
+                fallback_hdmi=bool(self.prefs.get("fallback_hdmi",
+                                                  True)))
+            if target is not None:
+                geo = target[1]
+        else:
+            geo = panel_geometry()
         if geo is None:
             return
         if force or geo != self.geo:

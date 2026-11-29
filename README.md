@@ -53,6 +53,12 @@ and time (US format, 12-hour clock), and the ✕ in the corner closes
 the app (reopen it from the desktop's Pi Panel shortcut, or it returns
 at the next boot).
 
+**No touchscreen?** If the TFT isn't connected, the dashboard
+instead appears on the HDMI screen — a centred window of the
+panel's proportions at 2× size — and moves back to the panel on
+its own when the touchscreen returns. The Panel tab in Pi Panel
+Config ("Touchscreen missing") can turn this fallback off.
+
 ## Pi Panel Config
 
 The dashboard's CONFIG button — or the **Pi Panel Config** desktop

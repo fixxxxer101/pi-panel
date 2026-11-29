@@ -350,6 +350,8 @@ class App:
                                                         False)))
         self.p_refresh = tk.IntVar(value=int(p.get("refresh_seconds", 1)))
         self.p_autostart = tk.BooleanVar(value=self._autostart_present())
+        self.p_fallback = tk.BooleanVar(
+            value=bool(p.get("fallback_hdmi", True)))
 
         def row(label):
             r = tk.Frame(f, bg=BG)
@@ -381,6 +383,12 @@ class App:
                            font=(FONT, 11)).pack(side="left")
         r = row("Dashboard")
         tk.Checkbutton(r, text="Start on boot", variable=self.p_autostart,
+                       bg=BG, fg=TEXT, selectcolor=BTN,
+                       activebackground=BG, activeforeground=TEXT,
+                       font=(FONT, 11)).pack(side="left")
+        r = row("Touchscreen missing")
+        tk.Checkbutton(r, text="Show the panel on the HDMI screen",
+                       variable=self.p_fallback,
                        bg=BG, fg=TEXT, selectcolor=BTN,
                        activebackground=BG, activeforeground=TEXT,
                        font=(FONT, 11)).pack(side="left")
@@ -419,7 +427,8 @@ class App:
         self.cfg.setdefault("panel", {}).update({
             "temp_unit": self.p_temp_unit.get(),
             "clock_24h": bool(self.p_clock24.get()),
-            "refresh_seconds": int(self.p_refresh.get())})
+            "refresh_seconds": int(self.p_refresh.get()),
+            "fallback_hdmi": bool(self.p_fallback.get())})
         pc.save_config(self.cfg)
         self._set_autostart(bool(self.p_autostart.get()))
         pc.log("panel prefs saved: %s autostart=%s"

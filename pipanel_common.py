@@ -28,7 +28,7 @@ import re
 import shutil
 import subprocess
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 
 # The widget catalog: every tile the dashboard knows how to draw.
 # The config GUI offers exactly these; the dashboard implements a
@@ -106,6 +106,7 @@ _DEFAULT_PANEL = {
     "widgets": list(DEFAULT_WIDGETS),
     "grid_columns": 0,       # 0 = auto (fits the widget count)
     "fan_mode": "auto",      # the fan tile's mode: auto | 1 | 2 | 3 | 4
+    "fallback_hdmi": True,   # no touchscreen -> show on the HDMI screen
 }
 
 
@@ -229,6 +230,43 @@ def logical_size(out):
         w, h = h, w
     scale = out.get("scale") or 1.0
     return round(w / scale), round(h / scale)
+
+
+def display_target(outputs=None, fallback_hdmi=True):
+    """Where the dashboard window belongs: (name, (x, y, w, h))
+    or None.
+
+    The SPI touchscreen whenever it is connected and enabled —
+    the panel fills it exactly, as always. When the touchscreen
+    is missing (unplugged, not fitted) and the fallback is
+    allowed, the panel instead goes to the first HDMI output:
+    a window of the panel's proportions at 2x (960x640, clamped
+    to the screen), centred on that output. The dashboard
+    re-checks every few seconds, so unplugging the touchscreen
+    moves the panel to HDMI on its own, and plugging it back
+    moves it home.
+    """
+    if outputs is None:
+        outputs = list_outputs()
+    live = []
+    for out in outputs:
+        if not out.get("enabled") or out.get("position") is None:
+            continue
+        size = logical_size(out)
+        if size is None:
+            continue
+        live.append((out["name"], out["position"], size))
+    for name, pos, size in live:
+        if name.startswith("SPI-"):
+            return name, (pos[0], pos[1], size[0], size[1])
+    if fallback_hdmi:
+        for name, pos, size in live:
+            if name.startswith("HDMI-"):
+                w = min(960, size[0])
+                h = min(640, size[1])
+                return name, (pos[0] + (size[0] - w) // 2,
+                              pos[1] + (size[1] - h) // 2, w, h)
+    return None
 
 
 def apply_output(name, rotation=None, mirror=None, scale=None,
