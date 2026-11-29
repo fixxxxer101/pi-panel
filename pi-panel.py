@@ -38,6 +38,26 @@ STATE_DIR = os.path.expanduser("~/.local/state")
 LOG_FILE = os.path.join(STATE_DIR, "pi-panel.log")
 LOCK_FILE = os.path.join(STATE_DIR, "pi-panel.lock")
 
+# Dashboard preferences (temp unit, clock format, refresh interval)
+# live in the config file Pi Panel Config edits. The import is
+# optional: a panel installed without the common module simply runs
+# on the built-in defaults below.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    import pipanel_common as _pc
+except ImportError:
+    _pc = None
+
+
+def load_prefs():
+    prefs = {"temp_unit": "C", "clock_24h": False, "refresh_seconds": 1}
+    if _pc is not None:
+        try:
+            prefs.update(_pc.load_config().get("panel", {}))
+        except Exception:
+            pass
+    return prefs
+
 PANEL_W, PANEL_H = 480, 320
 REFRESH_MS = 1000          # stats refresh
 REPOS_MS = 5000            # panel-position re-check
@@ -285,6 +305,7 @@ class App:
         self.tk = tk
         self.root = root
         self.cpu_prev = None
+        self.prefs = load_prefs()
         self.gpu = GpuSource()
         self.geo = None
         self.confirm_action = None
@@ -323,6 +344,13 @@ class App:
         self.clock = tk.Label(header, text="", bg=BG, fg=MUTED,
                               font=(FONT, 10, "bold"), anchor="e")
         self.clock.pack(side="right", padx=(0, 4))
+        # CONFIG opens Pi Panel Config (display orientation, panel
+        # prefs, system health, update) as a normal desktop window
+        press_button(header, self.open_config,
+                     text="CONFIG", bg=BG, fg=MUTED, activebackground=BG,
+                     activeforeground=TEXT, bd=0, highlightthickness=0,
+                     font=(FONT, 10, "bold"), padx=3, pady=0).pack(
+                         side="right", padx=(0, 2))
 
         # power buttons FIRST (packed to the bottom): pack gives space in
         # call order, so the buttons can never be starved by the grid
@@ -397,9 +425,21 @@ class App:
     def reposition_loop(self):
         try:
             self.reposition()
+            self.prefs = load_prefs()   # CONFIG edits land within 5 s
         except Exception as e:                       # never die on layout
             log("reposition error: %r" % e)
         self.root.after(REPOS_MS, self.reposition_loop)
+
+    def open_config(self):
+        cfg = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "pi-panel-config.py")
+        try:
+            subprocess.Popen(["python3", cfg],
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+        except OSError as e:
+            log("open config failed: %r" % e)
 
     # stats ----------------------------------------------------------
     def tick(self):
@@ -407,10 +447,18 @@ class App:
             self.update_stats()
         except Exception as e:                       # never die on a sensor
             log("stats error: %r" % e)
-        self.root.after(REFRESH_MS, self.tick)
+        try:
+            ms = max(1, int(self.prefs.get("refresh_seconds", 1))) * 1000
+        except (TypeError, ValueError):
+            ms = REFRESH_MS
+        self.root.after(ms, self.tick)
 
     def update_stats(self):
-        self.clock.config(text=time.strftime("%m/%d/%Y  %-I:%M %p"))
+        if self.prefs.get("clock_24h"):
+            fmt = "%m/%d/%Y  %H:%M"
+        else:
+            fmt = "%m/%d/%Y  %-I:%M %p"
+        self.clock.config(text=time.strftime(fmt))
         pct, self.cpu_prev = cpu_percent(self.cpu_prev)
         ghz = read_cpu_clock_ghz()
         if pct is None:
@@ -422,9 +470,12 @@ class App:
         temp = read_temp_c()
         if temp is None:
             self.t_temp.set("--", "SoC", None, ACCENT)
-        else:
+        elif self.prefs.get("temp_unit") == "C":
             self.t_temp.set("%.0f°C" % temp, "SoC", temp / 100.0,
                             bar_color("temp", temp))
+        else:
+            self.t_temp.set("%.0f°F" % (temp * 9 / 5 + 32), "SoC",
+                            temp / 100.0, bar_color("temp", temp))
         text, frac = self.gpu.read()
         self.t_gpu.set(text, "", frac, bar_color("pct", frac))
         ram = read_ram()

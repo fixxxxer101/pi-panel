@@ -23,6 +23,35 @@ and time (US format, 12-hour clock), and the ✕ in the corner closes
 the app (reopen it from the desktop's Pi Panel shortcut, or it returns
 at the next boot).
 
+## Pi Panel Config
+
+The dashboard's CONFIG button — or the **Pi Panel Config** desktop
+shortcut / menu entry — opens the settings GUI. It discovers every
+screen the compositor reports, live; nothing is hardcoded to one
+machine, so every user sets their own screens their own way.
+
+- **Displays** — per screen: rotation 0°/90°/180°/270°, mirror
+  (flip), scale, on/off, plus one-tap **Upside down** and
+  **Portrait** presets. Changes apply live and are saved to
+  `~/.config/pi-panel/config.json`, so they survive reboots. Every
+  apply asks you to keep it within 15 seconds and reverts itself if
+  you don't — rotate the wrong way on a touch-only panel and you
+  can't lock yourself out. On installs that also run the mhs35
+  layout script (the LCD-show setup), that script reads the same
+  config file and plans around your choices instead of reverting
+  them; on other installs a login hook re-applies them.
+- **Panel** — dashboard preferences: temperature °C/°F, 12/24-hour
+  clock, stats refresh interval, start-on-boot. The dashboard picks
+  changes up within seconds.
+- **System** — live SoC temperature and the Pi's power/thermal
+  history since boot (`vcgencmd get_throttled`) decoded into plain
+  words: the "was that heat, or was that the power supply?" check.
+- **Update** — one button updates Pi Panel. It runs a small
+  permanent stub whose only job is to fetch the *current* release
+  from GitHub and run *its* installer, so the updater is never one
+  update behind. When it finishes, one more tap restarts the
+  dashboard on the new version. No terminal needed.
+
 ## Buttons
 
 **REBOOT** and **SHUTDOWN** are two-step: tapping one opens a full
@@ -49,12 +78,15 @@ git clone https://github.com/fixxxxer101/pi-panel.git
 cd pi-panel && bash install.sh
 ```
 
-That installs the app to `~/.local/bin`, puts a **Pi Panel shortcut on
-the desktop** (double-click it any time to launch the dashboard or
-bring it back after closing it), adds one line to the labwc autostart
-(so it starts on boot), and starts it immediately.
+That installs the apps to `~/.local/bin`, puts **Pi Panel and
+Pi Panel Config shortcuts on the desktop** (double-click Pi Panel
+any time to launch the dashboard or bring it back after closing
+it), adds the labwc autostart lines (dashboard on boot, plus
+re-applying your saved screen orientations), and starts the
+dashboard immediately.
 
-Updates:
+Updates: use the **Update** tab in Pi Panel Config — no terminal
+needed. The old way still works too:
 
 ```
 cd ~/pi-panel && git pull && bash install.sh
@@ -65,8 +97,9 @@ Re-running the installer is safe.
 ## Uninstall
 
 ```
-rm ~/.local/bin/pi-panel.py ~/.local/share/applications/pi-panel.desktop ~/Desktop/pi-panel.desktop
-sed -i '/pi-panel\.py/d' ~/.config/labwc/autostart
+rm ~/.local/bin/pi-panel.py ~/.local/bin/pi-panel-config.py ~/.local/bin/pipanel_common.py ~/.local/bin/pi-panel-update ~/.local/bin/pi-panel-display-apply.sh
+rm ~/.local/share/applications/pi-panel.desktop ~/Desktop/pi-panel.desktop ~/.local/share/applications/pi-panel-config.desktop ~/Desktop/pi-panel-config.desktop
+sed -i '/pi-panel\.py/d; /pi-panel-display-apply/d' ~/.config/labwc/autostart
 ```
 
 ## Notes
