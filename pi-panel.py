@@ -52,7 +52,7 @@ except ImportError:
 def load_prefs():
     prefs = {"temp_unit": "C", "clock_24h": False, "refresh_seconds": 1,
              "widgets": ["cpu_load", "chip_temp", "gpu", "ram"],
-             "grid_columns": 0}
+             "grid_columns": 0, "fan_mode": "auto"}
     if _pc is not None:
         try:
             prefs.update(_pc.load_config().get("panel", {}))
@@ -466,6 +466,13 @@ class App:
         self.gpu = GpuSource()
         self.supply = SupplyVolts()
         self.net_prev = None               # (rx, tx, monotonic)
+        self.fan_mode = self.prefs.get("fan_mode", "auto")
+        if _pc is not None and self.fan_mode not in _pc.FAN_MODES:
+            self.fan_mode = "auto"
+        self._fan_applied = None           # last step the helper set
+        self._fan_eff = None               # effective step this tick
+        self._fan_err_logged = False
+        self._fan_no_helper = False
         self.tiles = {}                    # widget id -> Tile
         self._grid_sig = None
         self.geo = None
@@ -537,6 +544,7 @@ class App:
         self.grid_frame = tk.Frame(main, bg=BG)
         self.grid_frame.pack(fill="both", expand=True, padx=6, pady=4)
         self.build_grid()
+        self._apply_fan(force=True)   # assert the saved fan mode
 
         # confirm screen (covers everything)
         conf = tk.Frame(root, bg=BG)
@@ -654,6 +662,14 @@ class App:
             tile = Tile(self.grid_frame, label, i // cols, i % cols,
                         value_size=vsize, label_size=lsize)
             self.tiles[wid] = tile
+            if wid == "fan":
+                # the fan tile is the fan controller: a press
+                # (press, not release — see press_button) cycles
+                # AUTO -> LOW -> STEP 2 -> STEP 3 -> MAX
+                for w in (tile.frame, tile.label, tile.value,
+                          tile.sub, tile.track):
+                    w.bind("<ButtonPress-1>",
+                           lambda e: self.cycle_fan_mode())
         self._grid_sig = (tuple(self.prefs.get("widgets", [])),
                           self.prefs.get("grid_columns", 0))
 
@@ -723,11 +739,83 @@ class App:
             return "%.2f V" % v, "5V rail", min(1.0, v / 5.25), color
         return "%.2f V" % v, "core", None, ACCENT
 
+    # fan control --------------------------------------------------
+    def cycle_fan_mode(self):
+        """One tap on the fan tile: advance the mode and apply
+        it. If the helper refuses (not installed, no fan), the
+        mode reverts — the tile never claims a mode that did
+        not actually take."""
+        if _pc is None:
+            return
+        prev = self.fan_mode
+        self.fan_mode = _pc.next_fan_mode(self.fan_mode)
+        if not self._apply_fan(force=True):
+            self.fan_mode = prev
+            return
+        try:
+            cfg = _pc.load_config()
+            cfg["panel"]["fan_mode"] = self.fan_mode
+            _pc.save_config(cfg)
+            self.prefs["fan_mode"] = self.fan_mode
+        except Exception as e:
+            log("fan mode save error: %r" % e)
+
+    def _apply_fan(self, force=False):
+        """Write the effective fan step whenever it changes.
+
+        Effective = the automatic step for the chip temperature,
+        raised to the user's step when they picked a higher one.
+        A manual pick is a floor, never a lock: when the chip
+        out-heats the pick, the automatic step engages on its
+        own (Clint, 2026-11-29), and the tile shows it.
+        Returns True when the fan is at the effective step."""
+        if _pc is None or self._fan_no_helper:
+            return False
+        if not os.path.exists(_pc.FAN_SET_HELPER):
+            self._fan_no_helper = True
+            log("fan helper not installed (%s) — fan tile is "
+                "read-only" % _pc.FAN_SET_HELPER)
+            return False
+        eff = _pc.effective_fan_step(self.fan_mode, read_temp_c())
+        self._fan_eff = eff
+        if not force and eff == self._fan_applied:
+            return True
+        try:
+            r = subprocess.run(
+                ["sudo", "-n", _pc.FAN_SET_HELPER, str(eff)],
+                capture_output=True, text=True, timeout=5)
+            if r.returncode != 0:
+                raise OSError(r.stderr.strip()
+                              or "rc=%d" % r.returncode)
+        except (OSError, subprocess.SubprocessError) as e:
+            if not self._fan_err_logged:
+                log("fan set error: %r" % e)
+                self._fan_err_logged = True
+            return False
+        self._fan_applied = eff
+        self._fan_err_logged = False
+        return True
+
     def probe_fan(self):
         rpm = read_fan_rpm()
+        mode = getattr(self, "fan_mode", None) \
+            or self.prefs.get("fan_mode", "auto")
+        if _pc is not None:
+            label = _pc.FAN_MODE_LABELS.get(mode, "AUTO")
+            eff = getattr(self, "_fan_eff", None)
+            if mode == "auto":
+                sub = "RPM · AUTO %d" % eff if eff \
+                    else "RPM · AUTO"
+            elif eff is not None and mode.isdigit() \
+                    and eff > int(mode):
+                sub = "RPM · %s→%d" % (label, eff)
+            else:
+                sub = "RPM · %s" % label
+        else:
+            sub = "RPM"
         if rpm is None:
-            return "n/a", "no tach found", None, ACCENT
-        return "%d" % rpm, "RPM", min(1.0, rpm / 10000.0), ACCENT
+            return "n/a", sub, None, ACCENT
+        return "%d" % rpm, sub, min(1.0, rpm / 10000.0), ACCENT
 
     def probe_disk(self):
         try:
@@ -784,6 +872,7 @@ class App:
         return up, sub, None, ACCENT
 
     def update_stats(self):
+        self._apply_fan()
         if self.prefs.get("clock_24h"):
             fmt = "%m/%d/%Y  %H:%M"
         else:

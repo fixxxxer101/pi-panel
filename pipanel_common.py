@@ -21,13 +21,14 @@ Pure stdlib. Imported by pi-panel.py and pi-panel-config.py, both
 of which live beside it in ~/.local/bin after install.
 """
 
+import glob
 import json
 import os
 import re
 import shutil
 import subprocess
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 # The widget catalog: every tile the dashboard knows how to draw.
 # The config GUI offers exactly these; the dashboard implements a
@@ -42,7 +43,8 @@ WIDGET_CATALOG = [
     ("power", "Power / Throttling",
      "Undervoltage and throttling, now and since boot"),
     ("voltage", "Supply Voltage", "5V rail from the PMIC (Pi 5)"),
-    ("fan", "Fan Speed", "Cooling fan RPM where a tach exists"),
+    ("fan", "Fan Speed",
+     "Cooling fan RPM — tap the tile to cycle AUTO / LOW / 2 / 3 / MAX"),
     ("disk", "Disk Used", "Root filesystem, % and GB free"),
     ("swap", "Swap Used", "Swap in use, MB of total"),
     ("network", "Network", "Download/upload rates and IP address"),
@@ -103,6 +105,7 @@ _DEFAULT_PANEL = {
     "refresh_seconds": 1,
     "widgets": list(DEFAULT_WIDGETS),
     "grid_columns": 0,       # 0 = auto (fits the widget count)
+    "fan_mode": "auto",      # the fan tile's mode: auto | 1 | 2 | 3 | 4
 }
 
 
@@ -313,6 +316,91 @@ def throttled_status():
         return 0, ["Clean: no undervoltage, no throttling, "
                    "no temperature limit since boot."]
     return val, [label for bit, label in _THROTTLED_BITS if val & bit]
+
+
+# ---------------------------------------------------------------- fan
+
+# The fan tile is also the fan controller: tapping it cycles these
+# modes. A manual step is a FLOOR, never a lock (Clint, 2026-11-29):
+# whenever the chip is hotter than the chosen step covers, the
+# automatic step for the current temperature wins — the panel
+# raises the fan itself and the tile shows the override. And the
+# Pi's own safety features (thermal throttling, the soft temp
+# limit) are firmware/kernel-side: nothing in this section can
+# switch them off, and the fan logic never tries.
+FAN_MODES = ["auto", "1", "2", "3", "4"]
+FAN_MODE_LABELS = {"auto": "AUTO", "1": "LOW", "2": "STEP 2",
+                   "3": "STEP 3", "4": "MAX"}
+# The Pi 5 fan trip points from the device tree: the step
+# automatic control runs at a given SoC temperature.
+FAN_TRIPS_C = [(75.0, 4), (67.5, 3), (60.0, 2), (50.0, 1)]
+
+# The one privileged helper, installed root-owned by install.sh;
+# the sudoers rule it lays names exactly this path.
+FAN_SET_HELPER = "/usr/local/bin/pi-panel-fan-set"
+
+
+def fan_step_for_temp(temp_c):
+    """The automatic fan step for a SoC temperature (0 below the
+    first trip point)."""
+    if temp_c is None:
+        return 0
+    for floor, step in FAN_TRIPS_C:
+        if temp_c >= floor:
+            return step
+    return 0
+
+
+def next_fan_mode(mode):
+    """The next mode in the tap cycle; an unknown mode restarts
+    the cycle at auto."""
+    try:
+        i = FAN_MODES.index(mode)
+    except ValueError:
+        i = -1
+    return FAN_MODES[(i + 1) % len(FAN_MODES)]
+
+
+def effective_fan_step(mode, temp_c):
+    """The step the fan should actually run: the automatic step
+    for the temperature, raised to the manual step when the user
+    picked a higher one. A manual pick can add cooling, never
+    take it away."""
+    auto = fan_step_for_temp(temp_c)
+    if mode == "auto":
+        return auto
+    try:
+        manual = int(mode)
+    except (TypeError, ValueError):
+        return auto
+    return max(manual, auto)
+
+
+def fan_device(sysfs=None):
+    """Path of the pwm-fan cooling device, or None. The sysfs
+    root is overridable (PI_PANEL_FAN_SYSFS) for tests."""
+    base = sysfs or os.environ.get("PI_PANEL_FAN_SYSFS") \
+        or "/sys/class/thermal"
+    for d in sorted(glob.glob(os.path.join(base, "cooling_device*"))):
+        try:
+            with open(os.path.join(d, "type")) as f:
+                if f.read().strip() == "pwm-fan":
+                    return d
+        except OSError:
+            continue
+    return None
+
+
+def read_fan_state(sysfs=None):
+    """The fan's current kernel cooling state (0-4), or None."""
+    dev = fan_device(sysfs)
+    if dev is None:
+        return None
+    try:
+        with open(os.path.join(dev, "cur_state")) as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
 
 
 def log(msg):

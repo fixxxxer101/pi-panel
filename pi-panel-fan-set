@@ -1,0 +1,58 @@
+#!/bin/sh
+# pi-panel-fan-set MODE — the one privileged step of Pi Panel's
+# fan control: write a cooling step to the pwm-fan device.
+#
+# Installed root-owned at /usr/local/bin/pi-panel-fan-set by
+# install.sh, which also lays a sudoers rule naming exactly
+# this path for the installing user — the dashboard (running
+# as that user) can run this and nothing else as root.
+#
+# MODE is a closed set: auto | 0 | 1 | 2 | 3 | 4. Anything
+# else is refused. "auto" writes the step the Pi 5 fan trip
+# points call for at the current SoC temperature — the same
+# resync a person does by hand to hand control back.
+#
+# This can only ever ask the fan to spin. The Pi's thermal
+# throttling and temperature limits live in the firmware and
+# kernel and are untouched by anything here.
+#
+# PI_PANEL_FAN_SYSFS overrides the sysfs root (tests).
+set -e
+
+if [ $# -ne 1 ]; then
+  echo "usage: pi-panel-fan-set auto|0|1|2|3|4" >&2
+  exit 2
+fi
+MODE="$1"
+case "$MODE" in
+  auto|0|1|2|3|4) ;;
+  *) echo "pi-panel-fan-set: unknown mode '$MODE'" >&2; exit 2 ;;
+esac
+
+SYSFS="${PI_PANEL_FAN_SYSFS:-/sys/class/thermal}"
+DEV=""
+for d in "$SYSFS"/cooling_device*; do
+  [ -f "$d/type" ] || continue
+  if [ "$(cat "$d/type")" = "pwm-fan" ]; then
+    DEV="$d"
+    break
+  fi
+done
+if [ -z "$DEV" ]; then
+  echo "pi-panel-fan-set: no pwm-fan cooling device found" >&2
+  exit 3
+fi
+
+STEP="$MODE"
+if [ "$MODE" = "auto" ]; then
+  MILLI=$(cat "$SYSFS/thermal_zone0/temp")
+  if [ "$MILLI" -ge 75000 ]; then STEP=4
+  elif [ "$MILLI" -ge 67500 ]; then STEP=3
+  elif [ "$MILLI" -ge 60000 ]; then STEP=2
+  elif [ "$MILLI" -ge 50000 ]; then STEP=1
+  else STEP=0
+  fi
+fi
+
+printf '%s' "$STEP" > "$DEV/cur_state"
+echo "pi-panel-fan-set: step $STEP"

@@ -31,7 +31,17 @@ number):
 - **Supply Voltage** — the 5V rail from the Pi 5 PMIC
   (`EXT5V_V`), red below the 4.63V undervoltage threshold; falls
   back to core voltage on older boards, labelled as such
-- **Fan Speed** — RPM from the hwmon tach, where one exists
+- **Fan Speed** — RPM from the hwmon tach, where one exists.
+  The tile is also the fan controller: **tap it to cycle
+  AUTO → LOW → STEP 2 → STEP 3 → MAX**. A manual step is a
+  floor, never a lock — if the chip gets hotter than the step
+  covers, the automatic step for the temperature engages on
+  its own and the tile shows it (e.g. `LOW→4`); the Pi's own
+  thermal throttling is firmware-side and untouched. Writes
+  go through a tiny root-owned helper
+  (`/usr/local/bin/pi-panel-fan-set`) that install.sh sets up
+  with a sudoers rule naming exactly that path; without it
+  the tile stays read-only.
 - **Disk Used** — root filesystem % and GB free
 - **Swap Used** — % and MB
 - **Network** — download/upload rates and the primary IP address

@@ -38,6 +38,30 @@ cp "$SRC/pi-panel-display-apply.sh" "$BIN/pi-panel-display-apply.sh"
 chmod +x "$BIN/pi-panel-display-apply.sh"
 echo "installed $BIN/pi-panel-display-apply.sh"
 
+# Fan control: the dashboard runs as the user, but the fan's
+# sysfs knob is root-owned. Install the tiny setter root-owned
+# and grant the installing user sudo for exactly that command
+# and nothing else. The rule is validated before it is kept;
+# without sudo the panel still runs, its fan tile read-only.
+if command -v sudo >/dev/null 2>&1; then
+  if sudo install -m 0755 -o root -g root "$SRC/pi-panel-fan-set" \
+       /usr/local/bin/pi-panel-fan-set 2>/dev/null; then
+    echo "$(id -un) ALL=(root) NOPASSWD: /usr/local/bin/pi-panel-fan-set" \
+      | sudo tee /etc/sudoers.d/pi-panel-fan >/dev/null
+    sudo chmod 0440 /etc/sudoers.d/pi-panel-fan
+    if sudo visudo -cf /etc/sudoers.d/pi-panel-fan >/dev/null 2>&1; then
+      echo "installed fan control (/usr/local/bin/pi-panel-fan-set + sudoers)"
+    else
+      sudo rm -f /etc/sudoers.d/pi-panel-fan
+      echo "NOTE: fan sudoers rule failed validation - fan control not enabled"
+    fi
+  else
+    echo "NOTE: could not install the fan helper - fan tile will be read-only"
+  fi
+else
+  echo "NOTE: sudo not found - fan control helper not installed"
+fi
+
 cat > "$APP_DIR/pi-panel.desktop" <<EOF
 [Desktop Entry]
 Type=Application
