@@ -7,8 +7,9 @@ reports itself present even when physically removed, so the
 window can sit on a ghost — and a tray icon is the handle that
 is always on the visible desktop: its menu carries the same
 Panel screen selection as Pi Panel Config (Touchscreen / HDMI /
-Both) plus Quit Pi Panel, so the panel can be rescued or
-closed without ever seeing its window.
+Both), the Movable and Always on Top toggles, and Quit Pi
+Panel, so the panel can be rescued or closed without ever
+seeing its window.
 
 Everything here is best-effort and isolated: it runs a GLib
 main loop in a daemon thread inside the dashboard process, and
@@ -23,9 +24,14 @@ the dashboard's own loop honours).
 import threading
 
 # Menu item ids.
-_ID_TOUCH, _ID_HDMI, _ID_BOTH, _ID_SEP, _ID_QUIT = 1, 2, 3, 4, 5
+_ID_TOUCH, _ID_HDMI, _ID_BOTH = 1, 2, 3
+_ID_SEP1, _ID_MOV, _ID_TOP, _ID_SEP2 = 4, 5, 6, 7
+_ID_CONFIG, _ID_RESTART, _ID_QUIT = 8, 9, 10
+_ID_TO_ACTION = {_ID_CONFIG: "config", _ID_RESTART: "restart",
+                 _ID_QUIT: "quit"}
 _ID_TO_SCREEN = {_ID_TOUCH: "touchscreen", _ID_HDMI: "hdmi",
                  _ID_BOTH: "both"}
+_ID_TO_TOGGLE = {_ID_MOV: "movable", _ID_TOP: "always_on_top"}
 
 _ITEM_XML = """
 <node>
@@ -126,30 +132,45 @@ def icon_pixmaps(sizes=(22, 24, 32, 48)):
     return out
 
 
-def menu_entries(current_screen):
+def menu_entries(state):
     """The menu as data: (id, label, kind, toggle_state).
-    kind is "screen", "separator" or "quit". Pure — testable
+    kind is "screen", "toggle:<pref key>", "separator" or
+    "action"; state carries the live prefs. Pure — testable
     without a bus."""
     def scr(item_id, label, value):
         return (item_id, label, "screen",
-                1 if current_screen == value else 0)
+                1 if state.get("screen") == value else 0)
+
+    def tog(item_id, label, key):
+        return (item_id, label, "toggle:" + key,
+                1 if state.get(key) else 0)
     return [
         scr(_ID_TOUCH, "Show on Touchscreen", "touchscreen"),
         scr(_ID_HDMI, "Show on HDMI", "hdmi"),
         scr(_ID_BOTH, "Both screens (auto)", "both"),
-        (_ID_SEP, "", "separator", 0),
-        (_ID_QUIT, "Quit Pi Panel", "quit", 0),
+        (_ID_SEP1, "", "separator", 0),
+        tog(_ID_MOV, "Movable", "movable"),
+        tog(_ID_TOP, "Always on Top", "always_on_top"),
+        (_ID_SEP2, "", "separator", 0),
+        (_ID_CONFIG, "Open Pi Panel Config", "action", 0),
+        (_ID_RESTART, "Restart Pi Panel", "action", 0),
+        (_ID_QUIT, "Quit Pi Panel", "action", 0),
     ]
 
 
 class _Tray:
-    def __init__(self, Gio, GLib, on_select, on_quit, get_screen):
+    def __init__(self, Gio, GLib, on_pref, on_action, get_pref):
         self.Gio = Gio
         self.GLib = GLib
-        self.on_select = on_select
-        self.on_quit = on_quit
-        self.get_screen = get_screen
+        self.on_pref = on_pref
+        self.on_action = on_action
+        self.get_pref = get_pref
         self.revision = 1
+
+    def _state(self):
+        return {"screen": self.get_pref("screen"),
+                "movable": self.get_pref("movable"),
+                "always_on_top": self.get_pref("always_on_top")}
 
     # -- dbusmenu ------------------------------------------------
     def _node(self, entry):
@@ -165,6 +186,9 @@ class _Tray:
             if kind == "screen":
                 props["toggle-type"] = GLib.Variant("s", "radio")
                 props["toggle-state"] = GLib.Variant("i", state)
+            elif kind.startswith("toggle:"):
+                props["toggle-type"] = GLib.Variant("s", "checkmark")
+                props["toggle-state"] = GLib.Variant("i", state)
         return GLib.Variant("(ia{sv}av)", (item_id, props, []))
 
     def menu_method(self, conn, sender, path, iface, method,
@@ -173,14 +197,14 @@ class _Tray:
         args = params.unpack()
         if method == "GetLayout":
             kids = [self._node(e)
-                    for e in menu_entries(self.get_screen())]
+                    for e in menu_entries(self._state())]
             root = GLib.Variant("(ia{sv}av)", (0, {}, kids))
             invocation.return_value(
                 GLib.Variant("(u(ia{sv}av))", (self.revision, root)))
         elif method == "GetGroupProperties":
             props = []
             want = set(args[0])
-            for e in menu_entries(self.get_screen()):
+            for e in menu_entries(self._state()):
                 if e[0] in want:
                     node = self._node(e).unpack()
                     props.append((node[0], node[1]))
@@ -189,15 +213,22 @@ class _Tray:
         elif method == "Event":
             item_id, event = args[0], args[1]
             if event == "clicked":
+                changed = False
                 if item_id in _ID_TO_SCREEN:
-                    self.on_select(_ID_TO_SCREEN[item_id])
+                    self.on_pref("screen", _ID_TO_SCREEN[item_id])
+                    changed = True
+                elif item_id in _ID_TO_TOGGLE:
+                    key = _ID_TO_TOGGLE[item_id]
+                    self.on_pref(key, not self.get_pref(key))
+                    changed = True
+                elif item_id in _ID_TO_ACTION:
+                    self.on_action(_ID_TO_ACTION[item_id])
+                if changed:
                     self.revision += 1
                     conn.emit_signal(
                         None, "/MenuBar", "com.canonical.dbusmenu",
                         "LayoutUpdated",
                         GLib.Variant("(ui)", (self.revision, 0)))
-                elif item_id == _ID_QUIT:
-                    self.on_quit()
             invocation.return_value(None)
         elif method == "AboutToShow":
             invocation.return_value(GLib.Variant("(b)", (True,)))
@@ -271,15 +302,18 @@ class _Tray:
         GLib.MainLoop().run()
 
 
-def start(on_select, on_quit, get_screen, log=lambda msg: None):
+def start(on_pref, on_action, get_pref, log=lambda msg: None):
     """Start the tray in a daemon thread. Returns the thread, or
-    None when python3-gi is unavailable. Never raises."""
+    None when python3-gi is unavailable. Never raises.
+    on_pref(key, value) writes a panel pref; on_action(name)
+    receives "config" / "restart" / "quit"; get_pref(key)
+    reads a live pref for the menu's ticks."""
     try:
         from gi.repository import Gio, GLib
     except Exception as e:
         log("tray: python3-gi unavailable (%r) — no tray icon" % e)
         return None
-    tray = _Tray(Gio, GLib, on_select, on_quit, get_screen)
+    tray = _Tray(Gio, GLib, on_pref, on_action, get_pref)
     t = threading.Thread(target=tray.run, args=(log,),
                          name="pi-panel-tray", daemon=True)
     t.start()

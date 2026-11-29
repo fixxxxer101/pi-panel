@@ -28,7 +28,7 @@ import re
 import shutil
 import subprocess
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 
 # The widget catalog: every tile the dashboard knows how to draw.
 # The config GUI offers exactly these; the dashboard implements a
@@ -114,6 +114,13 @@ _DEFAULT_PANEL = {
     # 2026-11-29 — DRM status and the touch device both still
     # claim present), so no software signal can spot its absence.
     "screen": "both",
+    # Window behaviour on a desktop screen: movable hands the
+    # window to the window manager (decorations, draggable) and
+    # stops the position enforcement; always_on_top sets the
+    # WM's above hint. Both default off — the touchscreen wants
+    # the borderless pinned window it has always had.
+    "movable": False,
+    "always_on_top": False,
 }
 
 SCREEN_CHOICES = ("touchscreen", "hdmi", "both")

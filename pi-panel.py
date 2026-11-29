@@ -59,7 +59,8 @@ def load_prefs():
     prefs = {"temp_unit": "C", "clock_24h": False, "refresh_seconds": 1,
              "widgets": ["cpu_load", "chip_temp", "gpu", "ram"],
              "grid_columns": 0, "fan_mode": "auto",
-             "fallback_hdmi": True, "screen": "both"}
+             "fallback_hdmi": True, "screen": "both",
+             "movable": False, "always_on_top": False}
     if _pc is not None:
         try:
             prefs.update(_pc.load_config().get("panel", {}))
@@ -483,6 +484,7 @@ class App:
         self.tiles = {}                    # widget id -> Tile
         self._grid_sig = None
         self.geo = None
+        self._win_applied = None           # (movable, topmost) live
         self.confirm_action = None
         self._confirm_after = None
 
@@ -552,8 +554,9 @@ class App:
         self.grid_frame.pack(fill="both", expand=True, padx=6, pady=4)
         self.build_grid()
         self._apply_fan(force=True)   # assert the saved fan mode
-        self._tray_quit = None
+        self._tray_actions = None
         self._start_tray()
+        self._apply_window_prefs()
 
         # confirm screen (covers everything)
         conf = tk.Frame(root, bg=BG)
@@ -587,6 +590,8 @@ class App:
 
     # placement ------------------------------------------------------
     def reposition(self, force=False):
+        if self.prefs.get("movable") and not force:
+            return    # a movable window is placed by its user
         geo = None
         if _pc is not None:
             # the user's screen selection decides: touchscreen,
@@ -611,6 +616,7 @@ class App:
     def reposition_loop(self):
         try:
             self.prefs = load_prefs()   # CONFIG edits land within 5 s
+            self._apply_window_prefs()
             self.reposition()
             sig = (tuple(self.prefs.get("widgets", [])),
                    self.prefs.get("grid_columns", 0))
@@ -642,34 +648,94 @@ class App:
         if _pc is None:
             return
         try:
-            import threading
+            import queue
             import pipanel_tray
-            self._tray_quit = threading.Event()
+            self._tray_actions = queue.Queue()
 
-            def _select(screen):
+            def _set_pref(key, value):
                 try:
                     cfg = _pc.load_config()
-                    cfg["panel"]["screen"] = screen
-                    cfg["panel"]["fallback_hdmi"] = \
-                        screen != "touchscreen"
+                    cfg["panel"][key] = value
+                    if key == "screen":
+                        cfg["panel"]["fallback_hdmi"] = \
+                            value != "touchscreen"
                     _pc.save_config(cfg)
                 except Exception as e:
-                    log("tray select error: %r" % e)
+                    log("tray pref error: %r" % e)
 
-            def _screen():
-                s = self.prefs.get("screen")
-                return s if s in _pc.SCREEN_CHOICES else "both"
+            def _get_pref(key):
+                if key == "screen":
+                    s = self.prefs.get("screen")
+                    return s if s in _pc.SCREEN_CHOICES else "both"
+                return bool(self.prefs.get(key, False))
 
-            pipanel_tray.start(_select, self._tray_quit.set,
-                               _screen, log)
+            pipanel_tray.start(_set_pref, self._tray_actions.put,
+                               _get_pref, log)
         except Exception as e:
             log("tray unavailable: %r" % e)
 
-    def tick(self):
-        if getattr(self, "_tray_quit", None) is not None \
-                and self._tray_quit.is_set():
-            self.root.destroy()
+    def _restart_self(self):
+        """Re-exec the panel in place (the tray's Restart). The
+        single-instance lock fd is close-on-exec, so the new
+        image re-acquires it cleanly; the tray re-registers
+        under the same pid."""
+        log("restarting (tray request)")
+        try:
+            os.execv(sys.executable,
+                     [sys.executable, os.path.abspath(__file__)])
+        except OSError as e:
+            log("restart failed: %r" % e)
+
+    def _apply_window_prefs(self):
+        """Movable / always-on-top, from prefs, applied on change.
+
+        The window is borderless and pinned by default — right
+        on the touchscreen it fills. On a desktop screen both
+        properties bite, so: Movable hands the window back to
+        the window manager (it gets decorations and can be
+        dragged; the position enforcement stops) and Always on
+        top sets the manager's above hint. The 5 s prefs reload
+        calls this, so Config GUI and tray edits land live."""
+        mov = bool(self.prefs.get("movable", False))
+        top = bool(self.prefs.get("always_on_top", False))
+        if (mov, top) == self._win_applied:
             return
+        self._win_applied = (mov, top)
+        try:
+            if bool(self.root.overrideredirect()) == mov:
+                # overrideredirect is movable's inverse, and
+                # changing it needs a withdraw/remap to take
+                if self.root.winfo_ismapped():
+                    self.root.withdraw()
+                    self.root.overrideredirect(not mov)
+                    self.root.deiconify()
+                else:
+                    self.root.overrideredirect(not mov)
+            if mov:
+                self.root.minsize(200, 150)
+                self.root.maxsize(3840, 2160)
+            else:
+                self.geo = None   # next reposition re-pins fully
+        except Exception as e:
+            log("window prefs error: %r" % e)
+        try:
+            self.root.attributes("-topmost", top)
+        except Exception as e:
+            log("topmost error: %r" % e)
+
+    def tick(self):
+        q = getattr(self, "_tray_actions", None)
+        if q is not None:
+            while not q.empty():
+                act = q.get()
+                if act == "quit":
+                    self.root.destroy()
+                    return
+                if act == "restart":
+                    self._restart_self()
+                    return
+                if act == "config":
+                    self.open_config()
         try:
             self.update_stats()
         except Exception as e:                       # never die on a sensor

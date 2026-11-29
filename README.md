@@ -64,9 +64,18 @@ the ghost is never consulted. The dashboard follows changes
 within seconds.
 
 A **tray icon** rides along on the desktop's panel bar: its
-menu carries the same screen selection plus **Quit Pi Panel** —
-the handle for rescuing or closing the dashboard when its
-window is sitting on a screen nobody can see.
+menu carries the same screen selection, the window toggles
+below, **Open Pi Panel Config**, **Restart Pi Panel** and
+**Quit Pi Panel** — the handle for rescuing or closing the
+dashboard when its window is sitting on a screen nobody can
+see.
+
+**Window behaviour** (Panel tab, or the tray menu): the window
+is borderless and pinned in place by default — right for the
+touchscreen. On a desktop screen, **Movable** gives it back
+its titlebar so it can be dragged like a normal window (the
+panel places it once, then leaves it where you put it), and
+**Always on top** keeps it above other windows.
 
 ## Pi Panel Config
 

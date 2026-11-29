@@ -355,6 +355,10 @@ class App:
             _scr = "both" if p.get("fallback_hdmi", True) \
                 else "touchscreen"
         self.p_screen = tk.StringVar(value=_scr)
+        self.p_movable = tk.BooleanVar(
+            value=bool(p.get("movable", False)))
+        self.p_topmost = tk.BooleanVar(
+            value=bool(p.get("always_on_top", False)))
 
         def row(label):
             r = tk.Frame(f, bg=BG)
@@ -398,6 +402,16 @@ class App:
                            activebackground=BG,
                            activeforeground=TEXT,
                            font=(FONT, 11)).pack(side="left")
+        r = row("Window")
+        tk.Checkbutton(r, text="Movable", variable=self.p_movable,
+                       bg=BG, fg=TEXT, selectcolor=BTN,
+                       activebackground=BG, activeforeground=TEXT,
+                       font=(FONT, 11)).pack(side="left")
+        tk.Checkbutton(r, text="Always on top",
+                       variable=self.p_topmost,
+                       bg=BG, fg=TEXT, selectcolor=BTN,
+                       activebackground=BG, activeforeground=TEXT,
+                       font=(FONT, 11)).pack(side="left")
         press_button(f, self.save_panel_prefs, text="SAVE PANEL SETTINGS",
                      bg=ACCENT, fg="#08131f", bd=0,
                      activebackground="#79bcff", activeforeground="#08131f",
@@ -435,7 +449,9 @@ class App:
             "clock_24h": bool(self.p_clock24.get()),
             "refresh_seconds": int(self.p_refresh.get()),
             "screen": self.p_screen.get(),
-            "fallback_hdmi": self.p_screen.get() != "touchscreen"})
+            "fallback_hdmi": self.p_screen.get() != "touchscreen",
+            "movable": bool(self.p_movable.get()),
+            "always_on_top": bool(self.p_topmost.get())})
         pc.save_config(self.cfg)
         self._set_autostart(bool(self.p_autostart.get()))
         pc.log("panel prefs saved: %s autostart=%s"
