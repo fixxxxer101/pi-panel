@@ -7,10 +7,13 @@ Designed for the 480x320 landscape panel (output SPI-1): it finds the
 panel's live position with wlr-randr and pins itself there, follows the
 panel if the layout changes (hotplug), and is started from the labwc
 autostart by install.sh. Runs under XWayland so it can place its own
-window in the global layout coordinates. When the touchscreen is not
-connected at all, it instead appears on the HDMI screen (a centred
-window of the panel's proportions) if the fallback is enabled in
-Pi Panel Config — and moves back on its own when the panel returns.
+window in the global layout coordinates. Pi Panel Config's Panel
+screen selection decides where it lives: the touchscreen, the HDMI
+screen (a centred window of the panel's proportions), or both —
+touchscreen when the compositor lists it, HDMI when it doesn't.
+A selection, not a detection: a removed SPI panel still reports
+itself connected everywhere, so only the user can overrule the
+ghost. The tray icon carries the same selection, plus Quit.
 
 Stat sources (all standard Raspberry Pi OS, no extra packages):
   CPU load   /proc/stat deltas
@@ -56,7 +59,7 @@ def load_prefs():
     prefs = {"temp_unit": "C", "clock_24h": False, "refresh_seconds": 1,
              "widgets": ["cpu_load", "chip_temp", "gpu", "ram"],
              "grid_columns": 0, "fan_mode": "auto",
-             "fallback_hdmi": True}
+             "fallback_hdmi": True, "screen": "both"}
     if _pc is not None:
         try:
             prefs.update(_pc.load_config().get("panel", {}))
@@ -549,6 +552,8 @@ class App:
         self.grid_frame.pack(fill="both", expand=True, padx=6, pady=4)
         self.build_grid()
         self._apply_fan(force=True)   # assert the saved fan mode
+        self._tray_quit = None
+        self._start_tray()
 
         # confirm screen (covers everything)
         conf = tk.Frame(root, bg=BG)
@@ -584,11 +589,11 @@ class App:
     def reposition(self, force=False):
         geo = None
         if _pc is not None:
-            # the touchscreen when it's there; the HDMI screen
-            # (centred, panel proportions) when it isn't and the
-            # fallback is on — re-checked every few seconds, so
-            # unplugging the panel moves the dashboard on its own
+            # the user's screen selection decides: touchscreen,
+            # HDMI, or both (touchscreen when listed, else HDMI)
+            # — re-checked every few seconds against live prefs
             target = _pc.display_target(
+                screen=self.prefs.get("screen"),
                 fallback_hdmi=bool(self.prefs.get("fallback_hdmi",
                                                   True)))
             if target is not None:
@@ -605,8 +610,8 @@ class App:
 
     def reposition_loop(self):
         try:
-            self.reposition()
             self.prefs = load_prefs()   # CONFIG edits land within 5 s
+            self.reposition()
             sig = (tuple(self.prefs.get("widgets", [])),
                    self.prefs.get("grid_columns", 0))
             if sig != self._grid_sig:
@@ -627,7 +632,44 @@ class App:
             log("open config failed: %r" % e)
 
     # stats ----------------------------------------------------------
+    # tray -----------------------------------------------------------
+    def _start_tray(self):
+        """The tray icon: the always-visible handle for a window
+        that may be parked on a screen nobody can see. Its menu
+        carries the Panel screen selection and Quit. Best
+        effort — no tray host or no python3-gi just means no
+        icon; the dashboard runs the same either way."""
+        if _pc is None:
+            return
+        try:
+            import threading
+            import pipanel_tray
+            self._tray_quit = threading.Event()
+
+            def _select(screen):
+                try:
+                    cfg = _pc.load_config()
+                    cfg["panel"]["screen"] = screen
+                    cfg["panel"]["fallback_hdmi"] = \
+                        screen != "touchscreen"
+                    _pc.save_config(cfg)
+                except Exception as e:
+                    log("tray select error: %r" % e)
+
+            def _screen():
+                s = self.prefs.get("screen")
+                return s if s in _pc.SCREEN_CHOICES else "both"
+
+            pipanel_tray.start(_select, self._tray_quit.set,
+                               _screen, log)
+        except Exception as e:
+            log("tray unavailable: %r" % e)
+
     def tick(self):
+        if getattr(self, "_tray_quit", None) is not None \
+                and self._tray_quit.is_set():
+            self.root.destroy()
+            return
         try:
             self.update_stats()
         except Exception as e:                       # never die on a sensor

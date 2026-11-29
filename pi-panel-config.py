@@ -350,8 +350,11 @@ class App:
                                                         False)))
         self.p_refresh = tk.IntVar(value=int(p.get("refresh_seconds", 1)))
         self.p_autostart = tk.BooleanVar(value=self._autostart_present())
-        self.p_fallback = tk.BooleanVar(
-            value=bool(p.get("fallback_hdmi", True)))
+        _scr = p.get("screen")
+        if _scr not in ("touchscreen", "hdmi", "both"):
+            _scr = "both" if p.get("fallback_hdmi", True) \
+                else "touchscreen"
+        self.p_screen = tk.StringVar(value=_scr)
 
         def row(label):
             r = tk.Frame(f, bg=BG)
@@ -386,12 +389,15 @@ class App:
                        bg=BG, fg=TEXT, selectcolor=BTN,
                        activebackground=BG, activeforeground=TEXT,
                        font=(FONT, 11)).pack(side="left")
-        r = row("Touchscreen missing")
-        tk.Checkbutton(r, text="Show the panel on the HDMI screen",
-                       variable=self.p_fallback,
-                       bg=BG, fg=TEXT, selectcolor=BTN,
-                       activebackground=BG, activeforeground=TEXT,
-                       font=(FONT, 11)).pack(side="left")
+        r = row("Panel screen")
+        for val, txt in (("touchscreen", "Touchscreen"),
+                         ("hdmi", "HDMI"),
+                         ("both", "Both (auto)")):
+            tk.Radiobutton(r, text=txt, variable=self.p_screen,
+                           value=val, bg=BG, fg=TEXT, selectcolor=BTN,
+                           activebackground=BG,
+                           activeforeground=TEXT,
+                           font=(FONT, 11)).pack(side="left")
         press_button(f, self.save_panel_prefs, text="SAVE PANEL SETTINGS",
                      bg=ACCENT, fg="#08131f", bd=0,
                      activebackground="#79bcff", activeforeground="#08131f",
@@ -428,7 +434,8 @@ class App:
             "temp_unit": self.p_temp_unit.get(),
             "clock_24h": bool(self.p_clock24.get()),
             "refresh_seconds": int(self.p_refresh.get()),
-            "fallback_hdmi": bool(self.p_fallback.get())})
+            "screen": self.p_screen.get(),
+            "fallback_hdmi": self.p_screen.get() != "touchscreen"})
         pc.save_config(self.cfg)
         self._set_autostart(bool(self.p_autostart.get()))
         pc.log("panel prefs saved: %s autostart=%s"

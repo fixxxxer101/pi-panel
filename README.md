@@ -53,11 +53,20 @@ and time (US format, 12-hour clock), and the ✕ in the corner closes
 the app (reopen it from the desktop's Pi Panel shortcut, or it returns
 at the next boot).
 
-**No touchscreen?** If the TFT isn't connected, the dashboard
-instead appears on the HDMI screen — a centred window of the
-panel's proportions at 2× size — and moves back to the panel on
-its own when the touchscreen returns. The Panel tab in Pi Panel
-Config ("Touchscreen missing") can turn this fallback off.
+**Which screen?** The Panel tab in Pi Panel Config chooses
+where the dashboard lives: **Touchscreen**, **HDMI** (a centred
+window of the panel's proportions at 2× size), or **Both**
+(touchscreen when the system lists it, HDMI when it doesn't).
+It has to be a selection: a physically removed SPI panel still
+reports itself connected everywhere, so no software check can
+spot its absence — when the panel is off the Pi, pick HDMI and
+the ghost is never consulted. The dashboard follows changes
+within seconds.
+
+A **tray icon** rides along on the desktop's panel bar: its
+menu carries the same screen selection plus **Quit Pi Panel** —
+the handle for rescuing or closing the dashboard when its
+window is sitting on a screen nobody can see.
 
 ## Pi Panel Config
 

@@ -28,7 +28,7 @@ import re
 import shutil
 import subprocess
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 
 # The widget catalog: every tile the dashboard knows how to draw.
 # The config GUI offers exactly these; the dashboard implements a
@@ -106,8 +106,17 @@ _DEFAULT_PANEL = {
     "widgets": list(DEFAULT_WIDGETS),
     "grid_columns": 0,       # 0 = auto (fits the widget count)
     "fan_mode": "auto",      # the fan tile's mode: auto | 1 | 2 | 3 | 4
-    "fallback_hdmi": True,   # no touchscreen -> show on the HDMI screen
+    "fallback_hdmi": True,   # legacy (pre-1.5) form of the screen pick
+    # Which screen the dashboard lives on: "touchscreen", "hdmi",
+    # or "both" (touchscreen when listed, HDMI when it isn't).
+    # A selection, not a detection: an SPI panel reports itself
+    # connected even when physically removed (verified live
+    # 2026-11-29 — DRM status and the touch device both still
+    # claim present), so no software signal can spot its absence.
+    "screen": "both",
 }
+
+SCREEN_CHOICES = ("touchscreen", "hdmi", "both")
 
 
 def default_config():
@@ -232,20 +241,24 @@ def logical_size(out):
     return round(w / scale), round(h / scale)
 
 
-def display_target(outputs=None, fallback_hdmi=True):
+def display_target(outputs=None, screen=None, fallback_hdmi=True):
     """Where the dashboard window belongs: (name, (x, y, w, h))
     or None.
 
-    The SPI touchscreen whenever it is connected and enabled —
-    the panel fills it exactly, as always. When the touchscreen
-    is missing (unplugged, not fitted) and the fallback is
-    allowed, the panel instead goes to the first HDMI output:
-    a window of the panel's proportions at 2x (960x640, clamped
-    to the screen), centred on that output. The dashboard
-    re-checks every few seconds, so unplugging the touchscreen
-    moves the panel to HDMI on its own, and plugging it back
-    moves it home.
+    `screen` is the user's selection — "touchscreen", "hdmi" or
+    "both" (the default). "both" means the touchscreen when the
+    compositor lists it enabled, the HDMI screen when it
+    doesn't. It is a selection because it has to be: an SPI
+    panel that has been physically removed still reports
+    itself connected and enabled everywhere (DRM connector
+    status, the touch input device, wlr-randr), so when the
+    panel is off the Pi the user picks HDMI and the ghost is
+    simply never consulted. On the touchscreen the window
+    fills it exactly; on HDMI it is a window of the panel's
+    proportions at 2x (960x640, clamped), centred.
     """
+    if screen is None:
+        screen = "both" if fallback_hdmi else "touchscreen"
     if outputs is None:
         outputs = list_outputs()
     live = []
@@ -256,17 +269,21 @@ def display_target(outputs=None, fallback_hdmi=True):
         if size is None:
             continue
         live.append((out["name"], out["position"], size))
+    panel = None
+    hdmi = None
     for name, pos, size in live:
-        if name.startswith("SPI-"):
-            return name, (pos[0], pos[1], size[0], size[1])
-    if fallback_hdmi:
-        for name, pos, size in live:
-            if name.startswith("HDMI-"):
-                w = min(960, size[0])
-                h = min(640, size[1])
-                return name, (pos[0] + (size[0] - w) // 2,
-                              pos[1] + (size[1] - h) // 2, w, h)
-    return None
+        if panel is None and name.startswith("SPI-"):
+            panel = (name, (pos[0], pos[1], size[0], size[1]))
+        elif hdmi is None and name.startswith("HDMI-"):
+            w = min(960, size[0])
+            h = min(640, size[1])
+            hdmi = (name, (pos[0] + (size[0] - w) // 2,
+                           pos[1] + (size[1] - h) // 2, w, h))
+    if screen == "touchscreen":
+        return panel
+    if screen == "hdmi":
+        return hdmi
+    return panel if panel is not None else hdmi
 
 
 def apply_output(name, rotation=None, mirror=None, scale=None,

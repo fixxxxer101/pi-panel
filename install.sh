@@ -26,7 +26,7 @@ AUTOSTART="$HOME/.config/labwc/autostart"
 
 mkdir -p "$BIN" "$APP_DIR" "$DESKTOP_DIR" "$HOME/.config/labwc"
 
-for f in pi-panel.py pi-panel-config.py pipanel_common.py; do
+for f in pi-panel.py pi-panel-config.py pipanel_common.py pipanel_tray.py; do
   cp "$SRC/$f" "$BIN/$f"
   chmod +x "$BIN/$f"
   echo "installed $BIN/$f"
